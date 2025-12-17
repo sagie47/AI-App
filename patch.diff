@@ -1,0 +1,27 @@
+diff --git a/src/components/call-management/CallManagement.tsx b/src/components/call-management/CallManagement.tsx
+--- a/src/components/call-management/CallManagement.tsx
++++ b/src/components/call-management/CallManagement.tsx
+@@
+-type ApiNumber = {
++type ProvisioningStatus = "ordering" | "ordered" | "active" | "error";
++type PurchaseStatus = ProvisioningStatus | "idle" | "submitting";
++
++type ApiNumber = {
+   id: string;
+   phoneNumber: string;
+   locality?: string | null;
+   isoCountry?: string | null;
+   capabilities: unknown; // <-- was string[]
+@@
+ type UiNumber = {
+   id: string;
+   e164: string;
+   displayNumber: string;
+   region: string;
+   capsLine: string | null;
+   priceLine: string | null;
+   locality: string | null;
+   isoCountry: string | null;
+   administrativeArea: string | null;
++  raw: ApiNumber;
+ };

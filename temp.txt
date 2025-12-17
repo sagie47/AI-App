@@ -1,0 +1,361 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+} from "@/components/ui/dialog";
+import { ScrollArea } from "@/components/ui/scroll-area";
+
+const todayIso = () => new Date().toISOString().slice(0, 10);
+const isoNDaysAgo = (days: number) => new Date(Date.now() - days * 864e5).toISOString().slice(0, 10);
+
+const TEXT_LINE_BREAK_PATTERNS = [/\r\n/g, /\r/g, /\\r\\n/g, /\\n/g, /\\r/g];
+
+const sanitizeText = (value?: string | null) => {
+  if (!value) return "";
+  let normalized = value;
+  for (const pattern of TEXT_LINE_BREAK_PATTERNS) {
+    normalized = normalized.replace(pattern, "\n");
+  }
+  return normalized
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .join("\n")
+    .trim();
+};
+
+const formatDateTime = (value?: string | null) => {
+  if (!value) return "-";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString();
+};
+
+const formatDuration = (seconds?: number | null) => {
+  if (seconds === null || seconds === undefined) return "-";
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  if (mins <= 0) return `${secs}s`;
+  return `${mins}m ${secs.toString().padStart(2, "0")}s`;
+};
+
+const formatSecondsFromStart = (seconds?: number | null) => {
+  if (seconds === null || seconds === undefined) return null;
+  const mins = Math.floor(seconds / 60)
+    .toString()
+    .padStart(2, "0");
+  const secs = Math.floor(seconds % 60)
+    .toString()
+    .padStart(2, "0");
+  return `${mins}:${secs}`;
+};
+
+type CallSummary = {
+  id: string;
+  assistantId: string | null;
+  type: string | null;
+  status: string | null;
+  startedAt: string | null;
+  endedAt: string | null;
+  durationSeconds: number | null;
+  customerNumber: string | null;
+  endedReason: string | null;
+  costUsd: number | null;
+  recordingUrl: string | null;
+  summary: string | null;
+};
+
+type TranscriptEntry = {
+  id: string;
+  role: string;
+  message: string;
+  time: number | null;
+  secondsFromStart: number | null;
+  source: string | null;
+};
+
+type CallDetail = CallSummary & {
+  transcript: TranscriptEntry[];
+  analysisSummary: string | null;
+};
+
+const CallTranscripts: React.FC = () => {
+  const [from, setFrom] = useState(() => isoNDaysAgo(7));
+  const [to, setTo] = useState(() => todayIso());
+  const [calls, setCalls] = useState<CallSummary[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [detail, setDetail] = useState<CallDetail | null>(null);
+
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+
+  const canRefresh = from <= to && !loading;
+
+  const loadCalls = async () => {
+    if (from > to) {
+      setError("From date must be before To date");
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const params = new URLSearchParams({ from, to, limit: "25" });
+      const response = await fetch(`/api/metrics/calls/history?${params.toString()}`);
+      if (!response.ok) {
+        const text = await response.text();
+        throw new Error(text || `Failed to load calls (${response.status})`);
+      }
+      const payload = await response.json();
+      const list = Array.isArray(payload?.calls) ? payload.calls : [];
+      setCalls(
+        list.map((call: CallSummary) => ({
+          ...call,
+          summary: sanitizeText(call.summary),
+        })),
+      );
+    } catch (err) {
+      console.error("Failed to load call history", err);
+      setError(err instanceof Error ? err.message : "Unable to load calls right now.");
+      setCalls([]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadCalls();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const openCall = async (id: string) => {
+    setSelectedId(id);
+    setDetailOpen(true);
+    setDetail(null);
+    setDetailError(null);
+    setDetailLoading(true);
+    try {
+      const response = await fetch(`/api/metrics/calls/${id}`);
+      if (!response.ok) {
+        const text = await response.text();
+        throw new Error(text || `Failed to load call (${response.status})`);
+      }
+      const payload = (await response.json()) as CallDetail;
+      const transcript = Array.isArray(payload.transcript) ? payload.transcript : [];
+      payload.analysisSummary = sanitizeText(payload.analysisSummary);
+      payload.summary = sanitizeText(payload.summary);
+      payload.transcript = transcript.map((entry) => ({
+        ...entry,
+        message: sanitizeText(entry.message),
+      }));
+      setDetail(payload);
+    } catch (err) {
+      console.error("Failed to load call detail", err);
+      setDetailError(err instanceof Error ? err.message : "Unable to load transcript right now.");
+    } finally {
+      setDetailLoading(false);
+    }
+  };
+
+  const clearDetail = () => {
+    setDetailOpen(false);
+    setDetail(null);
+    setDetailError(null);
+    setDetailLoading(false);
+    setSelectedId(null);
+  };
+
+  const transcriptDisplay = useMemo(() => {
+    if (!detail?.transcript?.length) {
+      return <p className="text-sm text-muted-foreground">No transcript available for this call.</p>;
+    }
+    return (
+      <ScrollArea className="h-96">
+        <div className="space-y-4 pr-4">
+          {detail.transcript.map((entry) => (
+            <div key={entry.id} className="rounded border p-3">
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span className="font-medium text-primary">{entry.role}</span>
+                {formatSecondsFromStart(entry.secondsFromStart) && (
+                  <span>{formatSecondsFromStart(entry.secondsFromStart)}</span>
+                )}
+              </div>
+              <p className="mt-2 whitespace-pre-line text-sm leading-relaxed text-secondary-foreground">{entry.message}</p>
+            </div>
+          ))}
+        </div>
+      </ScrollArea>
+    );
+  }, [detail]);
+
+  return (
+    <>
+      <Card>
+        <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <CardTitle>Recent call transcripts</CardTitle>
+            <p className="text-sm text-muted-foreground">
+              Inspect recent calls, open transcripts, and download recordings when available.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-2">
+              <label className="text-xs text-muted-foreground" htmlFor="transcripts-from">
+                From
+              </label>
+              <Input
+                id="transcripts-from"
+                type="date"
+                className="w-36"
+                value={from}
+                max={to}
+                onChange={(event) => setFrom(event.target.value)}
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              <label className="text-xs text-muted-foreground" htmlFor="transcripts-to">
+                To
+              </label>
+              <Input
+                id="transcripts-to"
+                type="date"
+                className="w-36"
+                value={to}
+                min={from}
+                onChange={(event) => setTo(event.target.value)}
+              />
+            </div>
+            <Button onClick={loadCalls} disabled={!canRefresh}>
+              {loading ? "Loading" : "Refresh"}
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {error && <p className="text-sm text-destructive">{error}</p>}
+          {!error && calls.length === 0 && !loading && (
+            <p className="text-sm text-muted-foreground">No calls found for the selected range.</p>
+          )}
+          <div className="rounded-md border">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Started</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>Duration</TableHead>
+                  <TableHead>Customer</TableHead>
+                  <TableHead>Summary</TableHead>
+                  <TableHead className="text-right">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {calls.map((call) => {
+                  const summaryText = sanitizeText(call.summary) || "-";
+                  return (
+                  <TableRow key={call.id}>
+                    <TableCell>
+                      <div className="flex flex-col">
+                        <span className="font-medium">{formatDateTime(call.startedAt)}</span>
+                        <span className="text-xs text-muted-foreground">ID: {call.id}</span>
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant={call.status === "ended" ? "secondary" : "default"}>{call.status ?? "-"}</Badge>
+                    </TableCell>
+                    <TableCell>{formatDuration(call.durationSeconds)}</TableCell>
+                    <TableCell>{call.customerNumber ?? "-"}</TableCell>
+                    <TableCell>
+                      <p className="line-clamp-2 whitespace-pre-line text-sm text-muted-foreground">{call.summary ?? "—"}</p>
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <Button variant="outline" size="sm" onClick={() => openCall(call.id)}>
+                        View transcript
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Dialog open={detailOpen} onOpenChange={(open) => (open ? setDetailOpen(true) : clearDetail())}>
+        <DialogContent className="max-w-4xl">
+          <DialogHeader>
+            <DialogTitle>Call transcript</DialogTitle>
+            <DialogDescription>
+              {selectedId ? `Details for call ${selectedId}` : "Select a call to inspect its transcript."}
+            </DialogDescription>
+          </DialogHeader>
+          {detailLoading && <p className="text-sm text-muted-foreground">Loading transcript…</p>}
+          {detailError && <p className="text-sm text-destructive">{detailError}</p>}
+          {!detailLoading && !detailError && detail && (
+            <div className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <p className="text-xs text-muted-foreground">Started</p>
+                  <p className="text-sm font-medium">{formatDateTime(detail.startedAt)}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-muted-foreground">Duration</p>
+                  <p className="text-sm font-medium">{formatDuration(detail.durationSeconds)}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-muted-foreground">Customer</p>
+                  <p className="text-sm font-medium">{detail.customerNumber ?? "-"}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-muted-foreground">Status</p>
+                  <p className="text-sm font-medium">{detail.status ?? "-"}</p>
+                </div>
+              </div>
+
+              {detail.analysisSummary && (
+                <div className="rounded-md bg-muted/40 p-3">
+                  <p className="text-xs text-muted-foreground">Summary</p>
+                  <p className="whitespace-pre-line text-sm leading-relaxed">{detail.analysisSummary}</p>
+                </div>
+              )}
+
+              {detail.recordingUrl && (
+                <a
+                  href={detail.recordingUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex text-sm font-medium text-primary hover:underline"
+                >
+                  Open recording
+                </a>
+              )}
+
+              <div className="space-y-2">
+                <p className="text-sm font-semibold">Transcript</p>
+                {transcriptDisplay}
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+};
+
+export default CallTranscripts;
+
